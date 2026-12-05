@@ -127,7 +127,7 @@ pub fn apply_branding() {
             .or_insert_with(|| "remote.aqsacloud.com".to_owned());
         settings
             .entry("key".to_owned())
-            .or_insert_with(|| "ZcB8ewCtyWslUP911rTiyQ9B8LcO2brghndeO3UmImo=".to_owned());
+            .or_insert_with(|| "Z3mVTLAp2XaNYDBH6LYhkzE4UlPvXEsR1odyoLF5Z0U=".to_owned());
     }
 
     // Customer-facing support client: receive connections only.

@@ -125,9 +125,6 @@ pub fn apply_branding() {
         settings
             .entry("custom-rendezvous-server".to_owned())
             .or_insert_with(|| "remote.aqsacloud.com".to_owned());
-        settings
-            .entry("key".to_owned())
-            .or_insert_with(|| "Z3mVTLAp2XaNYDBH6LYhkzE4UlPvXEsR1odyoLF5Z0U=".to_owned());
     }
 
     // Customer-facing support client: receive connections only.
@@ -142,4 +139,69 @@ pub fn apply_branding() {
             .unwrap()
             .insert("conn-type".to_owned(), "incoming".to_owned());
     }
+
+    aqsa_key_gate();
+}
+
+// Aqsa Cloud key-server gate: the app ships without the server key. On
+// launch it asks desk.aqsacloud.com whether this device is approved;
+// approved devices receive the key and store it as the "key" option
+// (the GUI exposes no key field, so it stays invisible to the user).
+// A device the panel marks blocked has its stored key cleared.
+// Network failures change nothing, so an approved device keeps
+// working when the key server is unreachable.
+fn aqsa_key_gate() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        for attempt in 0..20 {
+            let id = hbb_common::config::Config::get_id();
+            if !id.is_empty() {
+                let url = format!("http://desk.aqsacloud.com/key?device={}", id);
+                let client = crate::hbbs_http::create_http_client_with_url(&url);
+                if let Ok(resp) = client.get(&url).send() {
+                    let status = resp.status();
+                    if status.is_success() {
+                        if let Ok(text) = resp.text() {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                                if let Some(k) = v.get("key").and_then(|x| x.as_str()) {
+                                    if !k.is_empty()
+                                        && hbb_common::config::Config::get_option("key") != k
+                                    {
+                                        hbb_common::config::Config::set_option(
+                                            "key".to_owned(),
+                                            k.to_owned(),
+                                        );
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    } else if status.as_u16() == 403 {
+                        let mut blocked = false;
+                        if let Ok(text) = resp.text() {
+                            blocked = text.contains("blocked");
+                        }
+                        if blocked {
+                            if !hbb_common::config::Config::get_option("key").is_empty() {
+                                hbb_common::config::Config::set_option(
+                                    "key".to_owned(),
+                                    "".to_owned(),
+                                );
+                            }
+                            return;
+                        }
+                        // pending: fall through, keep retrying for a while
+                    }
+                }
+            }
+            if attempt == 19 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+    });
 }

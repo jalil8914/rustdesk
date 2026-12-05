@@ -1,3 +1,4 @@
+import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
@@ -53,62 +54,174 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   final RxBool _editHover = false.obs;
   final RxBool _block = false.obs;
+  // mirrors peerTabModel so the sidebar highlight follows the list
+  final RxInt _railTab = 0.obs;
 
   final GlobalKey _childKey = GlobalKey();
+
+  // Set per-frame by the LayoutBuilder in build(); read by the Row above.
+  bool _wide = true;
+
+  static const double _kSidebarWidth = 172;
+  static const double _kIdPaneWidth = 300;
+  // Below this the fixed panes leave too little for the connect card.
+  static const double _kSidebarMinTotal =
+      _kSidebarWidth + _kIdPaneWidth + 380;
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final isIncomingOnly = bind.isIncomingOnly();
+    return LayoutBuilder(builder: (context, constraints) {
+      _wide = constraints.maxWidth >= _kSidebarMinTotal;
+      return _buildBlockOuter(context, isIncomingOnly);
+    });
+  }
+
+  Widget _buildBlockOuter(BuildContext context, bool isIncomingOnly) {
     return _buildBlock(
         child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (!isIncomingOnly) _buildIconRail(context),
-        buildLeftPane(context),
-        if (!isIncomingOnly) const VerticalDivider(width: 1),
-        if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
-      ],
+      // Sidebar | connect + device list | your-ID column.
+      //
+      // The ID column moves to the right so the layout reads sidebar-then-
+      // content, matching the concept. It is a reorder rather than a rebuild:
+      // ConnectionPage owns the connect field and the peer list as a single
+      // column, and splitting those would mean rewriting its build method.
+      //
+      // Incoming-only keeps the original single-pane layout untouched - that
+      // mode runs in a narrow fixed-size window with no room for a sidebar.
+      children: isIncomingOnly
+          ? [buildLeftPane(context)]
+          : [
+              // The sidebar (172) and the ID column (300) are fixed width, so a
+              // narrow window overflows the Row. Drop the sidebar first - its
+              // destinations are all still reachable from the tab strip above
+              // the device list - and never drop the ID column, which is the
+              // whole point of the screen.
+              if (_wide) _buildIconRail(context),
+              Expanded(child: buildRightPane(context)),
+              const VerticalDivider(width: 1),
+              buildLeftPane(context),
+            ],
     ));
   }
 
   // Brand rail. Uses Expanded-as-spacer (not Spacer) to match the sizing
   // pattern already proven in buildLeftPane below.
-  Widget _buildIconRail(BuildContext context) {
-    final iconColor = Theme.of(context).textTheme.titleLarge?.color;
+  // Labelled sidebar. Each entry drives something that already exists -
+  // peerTabModel for the device lists, DesktopSettingPage for settings - so
+  // this is navigation and presentation, not new behaviour.
+  Widget _railItem({
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final textColor = Theme.of(context).textTheme.titleLarge?.color;
     return Container(
-      width: 52,
-      color: const Color(0xFF0A1220),
-      child: Column(
-        children: [
-          // The real cloud mark from assets/icon.png - this used to be a bare
-          // rounded rectangle, which rendered as an empty box in the rail.
-          Container(
-            margin: const EdgeInsets.only(top: 14, bottom: 8),
-            child: loadIcon(26),
-          ),
-          Expanded(child: Container()),
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () {
-              if (DesktopSettingPage.tabKeys.isNotEmpty) {
-                DesktopSettingPage.switch2page(DesktopSettingPage.tabKeys[0]);
-              }
-            },
-            child: Container(
-              width: 36,
-              height: 36,
-              margin: const EdgeInsets.only(bottom: 10),
-              child: Icon(
-                Icons.settings,
-                size: 20,
-                color: iconColor?.withOpacity(0.55),
-              ),
+      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      child: Material(
+        color: selected ? MyTheme.accent.withOpacity(0.14) : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 18,
+                  color: selected ? MyTheme.accent : textColor?.withOpacity(0.55),
+                ),
+                const SizedBox(width: 11),
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+                      color: selected
+                          ? MyTheme.accent
+                          : textColor?.withOpacity(0.85),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildIconRail(BuildContext context) {
+    final textColor = Theme.of(context).textTheme.titleLarge?.color;
+    return Container(
+      width: _kSidebarWidth,
+      color: Theme.of(context).colorScheme.background,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              loadIcon(24),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  bind.mainGetAppNameSync(),
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: textColor,
+                  ),
+                ),
+              ),
+            ],
+          ).marginOnly(left: 14, right: 10, top: 14, bottom: 14),
+          // Labels and icons come from PeerTabModel so they stay in sync with
+          // the existing tab bar, stay translated, and respect which tabs the
+          // user has enabled.
+          Obx(() {
+            final tab = _railTab.value;
+            final model = gFFI.peerTabModel;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: model.visibleEnabledOrderedIndexs
+                  .map((i) => _railItem(
+                        icon: model.tabIcon(i),
+                        label: model.tabTooltip(i),
+                        selected: tab == i,
+                        onTap: () => _selectPeerTab(i),
+                      ))
+                  .toList(),
+            );
+          }),
+          Expanded(child: Container()),
+          if (!bind.isDisableSettings())
+            _railItem(
+              icon: Icons.settings_outlined,
+              label: translate('Settings'),
+              selected: false,
+              onTap: () {
+                if (DesktopSettingPage.tabKeys.isNotEmpty) {
+                  DesktopSettingPage.switch2page(DesktopSettingPage.tabKeys[0]);
+                }
+              },
+            ),
+          const SizedBox(height: 8),
         ],
       ),
     );
+  }
+
+  void _selectPeerTab(int index) {
+    _railTab.value = index;
+    gFFI.peerTabModel.setCurrentTab(index);
   }
 
   Widget _buildBlock({required Widget child}) {
@@ -500,7 +613,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       return buildInstallCard("", systemError, "", () {});
     }
 
-    if (isWindows && !bind.isDisableInstallation()) {
+    // Not in the support client. It is a run-and-forget tool a customer opens
+    // once; "Install" and "Click to upgrade" are prompts they cannot act on
+    // meaningfully, and elevation is already handled per-session by the
+    // "Accept and elevate" button on the incoming-connection dialog.
+    if (isWindows && !bind.isDisableInstallation() && !bind.isIncomingOnly()) {
       if (!bind.mainIsInstalled()) {
         return buildInstallCard(
             "", bind.isOutgoingOnly() ? "" : "install_tip", "Install",
@@ -646,15 +763,16 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               0, marginTop, 0, bind.isIncomingOnly() ? marginTop : 0),
           child: Container(
               decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
-                colors: [
-                  Color.fromARGB(255, 226, 66, 188),
-                  Color.fromARGB(255, 244, 114, 124),
-                ],
-              )),
-              padding: EdgeInsets.all(20),
+                // was a magenta->salmon gradient, by far the loudest element on
+                // the window. A flat brand card with an accent rule keeps the
+                // warning legible without hijacking the whole left pane.
+                color: Theme.of(context).colorScheme.background,
+                borderRadius: BorderRadius.circular(12),
+                border: Border(
+                  left: BorderSide(color: MyTheme.accent, width: 3),
+                ),
+              ),
+              padding: EdgeInsets.all(16),
               child: Column(
                   mainAxisAlignment: MainAxisAlignment.start,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -664,7 +782,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                   child: Text(
                                 translate(title),
                                 style: TextStyle(
-                                    color: Colors.white,
+                                    color: MyTheme.accent,
                                     fontWeight: FontWeight.bold,
                                     fontSize: 15),
                               ).marginOnly(bottom: 6)),
@@ -676,7 +794,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                             translate(content),
                             style: TextStyle(
                                 height: 1.5,
-                                color: Colors.white,
+                                // was white for the old magenta gradient; the
+                                // card is theme-coloured now, so follow the theme
+                                color: Theme.of(context).textTheme.titleLarge?.color,
                                 fontWeight: FontWeight.normal,
                                 fontSize: 13),
                           ).marginOnly(bottom: 20)
@@ -691,8 +811,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                       padding: 8,
                                       isOutline: true,
                                       text: translate(btnText),
-                                      textColor: Colors.white,
-                                      borderColor: Colors.white,
+                                      textColor: MyTheme.accent,
+                                      borderColor: MyTheme.accent,
                                       textSize: 20,
                                       radius: 10,
                                       onTap: onPressed,
@@ -711,7 +831,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                         style: TextStyle(
                                             decoration:
                                                 TextDecoration.underline,
-                                            color: Colors.white,
+                                            color: MyTheme.accent,
                                             fontSize: 12),
                                       )).marginOnly(top: 6)),
                             ]
@@ -724,7 +844,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             child: IconButton(
               icon: Icon(
                 Icons.close,
-                color: Colors.white,
+                color: Theme.of(context).textTheme.titleLarge?.color,
                 size: 20,
               ),
               onPressed: closeCard,
